@@ -361,6 +361,21 @@ func TestShareListenersAreIsolated(t *testing.T) {
 	if res, _ := get(t, "GET", baseB+"/p.html", map[string]string{"Cookie": ckB.Name + "=" + ckB.Value, "Sec-Fetch-Site": "none"}, ""); res.StatusCode != 200 {
 		t.Fatalf("navigation: %d", res.StatusCode)
 	}
+	// A top-level navigation counts even when the browser calls it cross-site (an app started it), but a script, a
+	// fetch or a frame of another share never does.
+	nav := map[string]string{"Cookie": ckB.Name + "=" + ckB.Value, "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
+	if res, _ := get(t, "GET", baseB+"/p.html", nav, ""); res.StatusCode != 200 {
+		t.Fatalf("cross-site document navigation: %d", res.StatusCode)
+	}
+	for _, dest := range []string{"script", "iframe", "empty", "image"} {
+		bad := map[string]string{"Cookie": nav["Cookie"], "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": dest}
+		if dest == "empty" || dest == "image" {
+			bad["Sec-Fetch-Mode"] = "no-cors"
+		}
+		if res, _ := get(t, "GET", baseB+"/secret.js", bad, ""); res.StatusCode != 403 {
+			t.Errorf("cross-site %s: %d", dest, res.StatusCode)
+		}
+	}
 	// Cookies of the page's server session are kept per share and never reach the web view.
 	cA := map[string]string{"Cookie": ckA.Name + "=" + ckA.Value}
 	cB := map[string]string{"Cookie": ckB.Name + "=" + ckB.Value}

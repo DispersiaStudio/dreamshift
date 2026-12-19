@@ -285,10 +285,16 @@ func (l *previewListener) open(w http.ResponseWriter, r *http.Request) {
 // the cookie alone does not tell which page asks.
 func (l *previewListener) sameOrigin(r *http.Request) bool {
 	self := "http://" + l.addr
+	// A top-level navigation (`navigate` + `document`) may come from anywhere: the app's own open address redirects,
+	// and Chrome calls a navigation that an app started "cross-site" even after the redirect. A page that
+	// navigates away cannot read what it opens (another origin); scripts, fetches and frames stay refused.
+	navigation := strings.EqualFold(r.Header.Get("Sec-Fetch-Mode"), "navigate") && strings.EqualFold(r.Header.Get("Sec-Fetch-Dest"), "document")
 	switch strings.ToLower(r.Header.Get("Sec-Fetch-Site")) {
 	case "", "same-origin", "none":
 	default:
-		return false
+		if !navigation {
+			return false
+		}
 	}
 	if o := r.Header.Get("Origin"); o != "" && o != self {
 		return false
