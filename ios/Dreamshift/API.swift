@@ -624,6 +624,9 @@ struct ChatEvent: Codable, Identifiable, Equatable {
     var label: String?
     var command: String?
     var exitCode: Int?
+    /// A command run from a card: the card (`askId`) and which of its commands (`index`), for the row's exit state.
+    var askId: String?
+    var index: Int?
     /// A command run from a card: "mac" when it ran on the person's computer (the group line says so, as on the web).
     var `where`: String?
     /// Multiplayer: who typed a message (a person id).
