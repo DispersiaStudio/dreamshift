@@ -324,6 +324,11 @@ struct CardTarget {
     let label: String
     /// "<stack>:<card>" (or "<stack>:" for the whole stack), so another card on screen drops the target.
     let card: String
+    /// A form's field the text goes to (a question card's `fields`, CardForm in Dock.swift).
+    var field: Int? = nil
+    /// This target: a send that points the box at the next field must not lose the new target (the reply box only
+    /// takes away the one it sent to).
+    var token = UUID()
     /// Sends the typed text; false keeps it in the reply box (the card shows why).
     let send: @MainActor (String) async -> Bool
 }
@@ -438,10 +443,13 @@ struct StackDockCard: View {
         .onAppear { pinShown() }
     }
 
+    /// The title, and in the corner where the person is ("4 / 14"; the full status is its VoiceOver label) or, while
+    /// decisions wait to go out, when they go with Send now; then ×.
     private var header: some View {
         HStack(spacing: 8) {
             Text(event.title ?? tr("Decisions")).font(.subheadline.weight(.semibold)).lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            corner
             if inFlight.isEmpty {
                 Button { close() } label: {
                     Image(systemName: "xmark")
@@ -562,7 +570,6 @@ struct StackDockCard: View {
                 tiles
                 navButton("chevron.right", label: tr("Next card")) { navigate(1) }
             }
-            statusRow
         }
         .frame(maxWidth: .infinity)
     }
@@ -647,24 +654,36 @@ struct StackDockCard: View {
         return parts.joined(separator: " · ")
     }
 
-    /// The status line, and while decisions wait out their 5 s: when they go, with Send now.
-    private var statusRow: some View {
+    /// The head's corner: "4 / 14" (or All decided), its VoiceOver label the full status line; while decisions wait out
+    /// their 5 s, when they go and Send now instead.
+    @ViewBuilder private var corner: some View {
         let busy = flushing || !inFlight.isEmpty
-        let sending = !unsent.isEmpty
-        return HStack(spacing: 6) {
-            Text(statusLine + (sending && !(flushing || graceSec <= 0) ? " · " + tr("Sends in {s} s", ["s": graceSec]) : ""))
-                .multilineTextAlignment(.center)
-            if sending && (flushing || graceSec <= 0) {
-                ShimmerText(tr("Sending to the agent…"), font: .caption)
-            }
-            if sending {
+        if !unsent.isEmpty {
+            HStack(spacing: 6) {
+                if flushing || graceSec <= 0 {
+                    ShimmerText(tr("Sending to the agent…"), font: .caption)
+                } else {
+                    Text(tr("Sends in {s} s", ["s": graceSec])).font(.caption.monospacedDigit()).foregroundStyle(Palette.inkMuted)
+                }
                 Button(tr("Send now")) { flushNow() }
                     .buttonStyle(.bordered).controlSize(.small)
                     .disabled(busy)
             }
+            .fixedSize()
+            .accessibilityElement(children: .contain)
+        } else {
+            Text(countText).font(.caption.monospacedDigit()).foregroundStyle(Palette.inkFaint)
+                .lineLimit(1).fixedSize()
+                .accessibilityLabel(statusLine)
         }
-        .font(.caption).foregroundStyle(Palette.inkMuted)
-        .accessibilityElement(children: .contain)
+    }
+
+    /// "4 / 14", or All decided.
+    private var countText: String {
+        if monitorMode { return tr("All decided") }
+        guard let c = card else { return "" }
+        let p = Stacks.position(cards, c.id)
+        return "\(p.n) / \(p.of)"
     }
 
     private func flushNow() {
