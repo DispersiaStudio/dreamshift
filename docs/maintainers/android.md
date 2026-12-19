@@ -275,10 +275,14 @@ scopes. (The sealed box's AAD names its purpose since 06.12.2026, docs/logins.md
   https://play.google.com/apps/testing/dev.dreamshift.mobile) is `beta`, production is `stable`. A build moves on only
   through [Promote](../RELEASING.md#review-the-github-release-notes-before-publishing), which makes the
   newest `android-b*` (or older `android-v*`) build on or before the promoted commit that track's release (`scripts/play-promote.mjs`, Play
-  Developer API edits, status completed, the release notes it had on internal). The service account may only
-  release to testing tracks: production gets a 403 until it also has "Release to production, exclude devices, and use
-  Play App Signing" (Play Console › Users and permissions); the step then says so and the other platforms go on. By
-  hand: Testing › Open testing › Promote release › Production in the Play Console.
+  Developer API edits, status completed, the release notes it had on internal, committed with
+  `changesInReviewBehavior=ERROR_IF_IN_REVIEW`). It runs before the tag: while Google reviews earlier changes Play
+  refuses, nothing changes, the job says "Android held" and nothing is tagged (promote again after the review, or
+  without Android). The service account needs "Release to production, exclude devices, and use Play App Signing"
+  (Play Console › Users and permissions) for production; without it the step says so and nothing is tagged either.
+  Avoid releasing in the Play Console by hand: sending changes there restarts a running review too
+  (docs/RELEASING.md, "Hold Android"). Public on Google Play means `scripts/play-public.mjs` says so (store page 200),
+  checked every 3 hours by `.github/workflows/play-public.yml` against `PLAY_PUBLIC` in `web/phoneapp.ts`.
 - Secrets in the GitHub environment `play` (used by `android-release.yml` and the Android job of `promote.yml`): `ANDROID_UPLOAD_KEYSTORE_B64`, `ANDROID_UPLOAD_KEYSTORE_PASSWORD`,
   `ANDROID_UPLOAD_KEY_ALIAS`, `ANDROID_UPLOAD_KEY_PASSWORD`. The Play upload uses no key at all: Workload Identity
   Federation (`google-github-actions/auth`) lets only this repository's `play` environment act as a Google Cloud
