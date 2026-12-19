@@ -494,3 +494,150 @@ func TestNodeGoneAndBack(t *testing.T) {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+// A page that is closed or scrolled away drops its connection: the request to the server must stop too, else a
+// video the person left keeps streaming over the mesh.
+func TestClientGoneStopsTheServerRequest(t *testing.T) {
+	stopped := make(chan struct{})
+	started := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		w.WriteHeader(200)
+		w.(http.Flusher).Flush()
+		close(started)
+		for {
+			select {
+			case <-r.Context().Done():
+				close(stopped)
+				return
+			case <-time.After(10 * time.Millisecond):
+				w.Write([]byte(strings.Repeat("x", 4096)))
+				w.(http.Flusher).Flush()
+			}
+		}
+	}))
+	defer up.Close()
+	p := previewFor(t, strings.TrimPrefix(up.URL, "http://"))
+	port, _ := p.Files("b")
+	c, err := net.Dial("tcp", "127.0.0.1:"+itoa(port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.WriteString(c, "GET /local-browser/t/v.mp4 HTTP/1.1\r\nHost: 127.0.0.1:"+itoa(port)+"\r\n\r\n")
+	<-started
+	br := bufio.NewReader(c)
+	if _, err := http.ReadResponse(br, nil); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	select {
+	case <-stopped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the server request went on after the page left")
+	}
+}
+
+func TestBigBodiesParallelRequestsAndEncodedPaths(t *testing.T) {
+	big := []byte(strings.Repeat("0123456789abcdef", 1<<20)) // 16 MB
+	var s seen
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.add(r)
+		if r.URL.Path == "/local-browser/tok/big.bin" {
+			http.ServeContent(w, r, "big.bin", time.Time{}, strings.NewReader(string(big)))
+			return
+		}
+		io.WriteString(w, r.URL.EscapedPath()+"?"+r.URL.RawQuery)
+	}))
+	defer up.Close()
+	p := previewFor(t, strings.TrimPrefix(up.URL, "http://"))
+	port, _ := p.Files("b")
+	base := "http://127.0.0.1:" + itoa(port)
+	// Whole file, open-ended range, a range past the end.
+	if res, body := get(t, "GET", base+"/local-browser/tok/big.bin", nil, ""); res.StatusCode != 200 || len(body) != len(big) || body != string(big) {
+		t.Fatalf("whole: %d %d", res.StatusCode, len(body))
+	}
+	if res, body := get(t, "GET", base+"/local-browser/tok/big.bin", map[string]string{"Range": "bytes=16777000-"}, ""); res.StatusCode != 206 || len(body) != len(big)-16777000 {
+		t.Fatalf("open range: %d %d", res.StatusCode, len(body))
+	}
+	if res, _ := get(t, "GET", base+"/local-browser/tok/big.bin", map[string]string{"Range": "bytes=99999999-"}, ""); res.StatusCode != 416 {
+		t.Fatalf("past end: %d", res.StatusCode)
+	}
+	// Encoded characters reach the server as they came (a space, an encoded slash, unicode, a query).
+	for _, path := range []string{"/local-browser/tok/a%20b.txt", "/local-browser/tok/a%2Fb.txt", "/local-browser/tok/%C3%A4%20%E2%82%AC.txt", "/local-browser/tok/x.txt?a=1&b=%26%3D&c"} {
+		want := path
+		if !strings.Contains(path, "?") {
+			want += "?"
+		}
+		if _, body := get(t, "GET", base+path, nil, ""); body != want {
+			t.Errorf("%s: server saw %q", path, body)
+		}
+	}
+	// Many at once, like a page with a hundred pictures.
+	var wg sync.WaitGroup
+	errs := make(chan string, 100)
+	for i := 0; i < 100; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			path := "/local-browser/tok/f" + itoa(i)
+			req, _ := http.NewRequest("GET", base+path, nil)
+			res, err := client.Do(req)
+			if err != nil {
+				errs <- err.Error()
+				return
+			}
+			b, _ := io.ReadAll(res.Body)
+			res.Body.Close()
+			if res.StatusCode != 200 || string(b) != path+"?" {
+				errs <- path + " -> " + string(b)
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		t.Error(e)
+	}
+}
+
+func TestShareKeepsEncodedPathsAndNeverEscapesItsPrefix(t *testing.T) {
+	var s seen
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.add(r)
+		io.WriteString(w, r.URL.EscapedPath())
+	}))
+	defer up.Close()
+	p := previewFor(t, strings.TrimPrefix(up.URL, "http://"))
+	base, ck := openShare(t, p, shareA)
+	h := map[string]string{"Cookie": ck.Name + "=" + ck.Value}
+	for _, path := range []string{"/a%2Fb", "/%C3%A4", "/sp%20ace/x.js", "/api/tasks", "/local-browser/tok/a", "/__td/x"} {
+		if _, body := get(t, "GET", base+path, h, ""); body != "/s/"+shareA+path {
+			t.Errorf("%s: server saw %q", path, body)
+		}
+	}
+	// Whatever the page asks for, the server only ever sees /s/<its own id>/…: /api/tasks above arrived as
+	// /s/<id>/api/tasks, a path of the shared app, never Dreamshift's own API.
+	for _, path := range []string{"/../api/tasks", "/%2e%2e/api/tasks", "/a/../../api"} {
+		if code, _ := rawGetCookie(t, base, path, ck); code != 400 {
+			t.Errorf("%s: %d", path, code)
+		}
+	}
+}
+
+func rawGetCookie(t *testing.T, base, path string, ck *http.Cookie) (int, string) {
+	t.Helper()
+	addr := strings.TrimPrefix(base, "http://")
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	io.WriteString(c, "GET "+path+" HTTP/1.1\r\nHost: "+addr+"\r\nCookie: "+ck.Name+"="+ck.Value+"\r\nConnection: close\r\n\r\n")
+	res, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(b)
+}
